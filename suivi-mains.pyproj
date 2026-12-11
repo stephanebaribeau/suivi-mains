@@ -2629,6 +2629,7 @@
     <Folder Include="models\" />
   </ItemGroup>
   <ItemGroup>
+    <Content Include=".gitignore" />
     <Content Include=".venv\.gitignore" />
     <Content Include=".venv\Lib\site-packages\absl\app.pyi" />
     <Content Include=".venv\Lib\site-packages\absl\flags\__pycache__\argparse_flags.cpython-314.pyc" />
