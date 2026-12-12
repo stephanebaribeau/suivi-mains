@@ -57,7 +57,7 @@ def draw_hand(frame, hand_landmarks):
 
 def open_camera():
     camera = cv2.VideoCapture(INDEX_CAMERA, CAMERA_BACKEND)
-    if not camera.IsOpened():
+    if not camera.isOpened():
         camera.release()
         return None
     return camera
@@ -70,7 +70,7 @@ def main():
 
 
     # Ouvrir la Webcam
-    camera = open_camera
+    camera = open_camera()
     if camera is None:
         print("Impossible d'ouvrir la Webcam")
         return
