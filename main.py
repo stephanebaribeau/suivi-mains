@@ -5,6 +5,7 @@ from pathlib import Path
 import mediapipe as mp
 from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision
+from collections import deque
 
 INDEX_CAMERA = 0
 CAMERA_BACKEND = cv2.CAP_DSHOW
@@ -23,6 +24,12 @@ GAP_LENGTH = 8
 SHOW_LANDMARK_IDS = False
 WRIST = 0
 INDEX_TIP = 8
+SPEED_SMOOTHING = 0.2 
+TRAIL_TIMEOUT = 0.5
+TRAIL_MAX_THICKNESS = 8
+TRAIL_COLOR = (255, 200, 0)
+TRAIL_LENGTH = 30
+TRACKED_POINT = INDEX_TIP
 
 HAND_CONNECTIONS = [
     # Thumb
@@ -39,6 +46,45 @@ HAND_CONNECTIONS = [
     (5, 9), (9, 13), (13, 17),
 ]
 
+TRAIL_LENGTH = 30
+trail = deque(maxlen=TRAIL_LENGTH)
+
+def update_trail(trails, speeds, label, point, now):
+    trail = trails.setdefault(label, deque(maxlen=TRAIL_LENGTH))
+
+    if not trail:
+        speeds[label] = 0.0
+    else:
+        last_x, last_y, last_time = trail[-1]
+        elapsed = now-last_time
+        if elapsed > 0:
+            instant_speed = math.hypot(point[0] - last_x, point[1] - last_y) / elapsed
+            speeds[label] += SPEED_SMOOTHING * (instant_speed - speeds[label])
+
+    trail.append((point[0], point[1], now))
+
+
+def remove_stale_trails(trails, speeds, now):
+    for label in list(trails):
+        last_time = trails[label][-1][2]
+        if now-last_time > TRAIL_TIMEOUT:
+            del trails[label]
+            speeds.pop(label, None)
+
+def draw_trail(frame, trail):
+    count = len(trail)
+    for i in range(1, count):
+        thickness = max(1, int(TRAIL_MAX_THICKNESS * i / count))
+        start = trail[i-1][:2]
+        end = trail[i][:2]
+        cv2.line(frame, start, end, TRAIL_COLOR, thickness, cv2.LINE_AA)
+
+
+def to_pixels(frame, hand_landmarks):
+    """ Convert normalized landmark coordinates (0-1) to pixel coordinates. """
+    height, width = frame.shape[:2]
+    return [(int(lm.x * width), int(lm.y * height)) for lm in hand_landmarks]
+
 def create_hand_landmarker():
     options = vision.HandLandmarkerOptions(
         base_options=mp_python.BaseOptions(model_asset_path=str(MODEL_PATH)),
@@ -51,24 +97,19 @@ def create_hand_landmarker():
 
     return vision.HandLandmarker.create_from_options(options)
 
-def draw_hand(frame, hand_landmarks):
-    height, width = frame.shape[:2]
-
-    points = [(int(lm.x * width), int(lm.y * height)) for lm in hand_landmarks]
-
-    # Draw bones first...
+def draw_hand(frame, points):
+    #Draw bones first...
     for start, end in HAND_CONNECTIONS:
         cv2.line(frame, points[start], points[end], BONE_COLOR, BONE_THICKNESS, cv2.LINE_AA)
 
-    # then joints on top
+    # ... then joints on top
     for point in points:
         cv2.circle(frame, point, LANDMARK_RADIUS, LANDMARK_COLOR, -1, cv2.LINE_AA)
 
     if SHOW_LANDMARK_IDS:
-        for index, (x, y) in enumerate(points):
-            cv2.putText(frame, str(index), (x+6, y-6), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1, cv2.LINE_AA)
+        for index, (x,y) in enumerate(points):
+            cv2.putText(frame, str(index), (x+6, y-6), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255,255,255), 1, cv2.LINE_AA)
 
-    return points
 
 def draw_hand_label(frame, points, label):
     x, y = points[WRIST]
@@ -125,6 +166,8 @@ def main():
     temps_precedent = time.time()
     failed_reads = 0
     reconnects = 0
+    trails = {}
+    speeds = {}
 
     # Boucle principal
     while True:
@@ -163,17 +206,29 @@ def main():
         timestamp_ms = int((time.time() - start_time) * 1000)
         result = landmarker.detect_for_video(mp_image, timestamp_ms)
 
-        all_points = []
+        maintenant = time.time()
+        hands = []
 
         for hand_landmarks, handedness in zip(result.hand_landmarks, result.handedness):
-            points = draw_hand(image, hand_landmarks)
-            all_points.append(points)
+            label = handedness[0].category_name
+            points = to_pixels(image, hand_landmarks)
+            update_trail(trails, speeds, label, points[TRACKED_POINT], maintenant)
+            hands.append((label, points))
 
-        if len(all_points) == 2:
-               draw_hands_link(image, all_points[0], all_points[1])
+        remove_stale_trails(trails, speeds, maintenant)
+
+        for trail in trails.values():
+            draw_trail(image, trail)
+
+        for label, points in hands:
+            draw_hand(image, points)
+            draw_hand_label(image, points, f"{label} | {speeds.get(label, 0):.0f} px/s")
+
+        if len(hands) == 2:
+               draw_hands_link(image, hands[0][1], hands[1][1])
 
         # Calcul des FPS
-        maintenant = time.time()
+        
         fps = 1 / max(maintenant - temps_precedent, 1e-6)
         temps_precedent = maintenant
         cv2.putText(image, f"FPS: {fps:.0f}", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
